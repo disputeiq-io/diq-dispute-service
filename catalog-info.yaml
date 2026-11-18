@@ -1,0 +1,10 @@
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: diq-dispute-service
+  description: Case aggregate, lifecycle state machine, SLA deadlines, and outbox
+spec:
+  type: service
+  lifecycle: experimental
+  owner: platform-team
+  system: disputeiq
