@@ -1,0 +1,147 @@
+openapi: 3.1.0
+info:
+  title: DisputeIQ Dispute Service API
+  version: 0.1.0
+  description: Core dispute case management endpoints scoped by X-Tenant-Id.
+paths:
+  /api/v1/disputes:
+    get:
+      summary: List disputes for the authenticated tenant
+      parameters:
+        - name: X-Tenant-Id
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Tenant-scoped list of dispute cases
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DisputeListResponse"
+        "400":
+          description: Missing or invalid X-Tenant-Id header
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+    post:
+      summary: File a new dispute case for the authenticated tenant
+      parameters:
+        - name: X-Tenant-Id
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateDisputeRequest"
+      responses:
+        "201":
+          description: Dispute case created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DisputeResponse"
+        "400":
+          description: Validation or header error
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "409":
+          description: Duplicate externalReference for tenant
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+components:
+  schemas:
+    CreateDisputeRequest:
+      type: object
+      required:
+        - externalReference
+        - cardNetwork
+        - reasonCode
+        - amountCents
+        - currency
+        - merchantName
+        - cardholderClaim
+      properties:
+        externalReference:
+          type: string
+          maxLength: 64
+        cardNetwork:
+          type: string
+          maxLength: 32
+        reasonCode:
+          type: string
+          maxLength: 32
+        amountCents:
+          type: integer
+          format: int64
+          minimum: 1
+        currency:
+          type: string
+          pattern: "^[A-Z]{3}$"
+        merchantName:
+          type: string
+          maxLength: 128
+        cardholderClaim:
+          type: string
+    DisputeResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        tenantId:
+          type: string
+          format: uuid
+        externalReference:
+          type: string
+        cardNetwork:
+          type: string
+        reasonCode:
+          type: string
+        amountCents:
+          type: integer
+          format: int64
+        currency:
+          type: string
+        merchantName:
+          type: string
+        cardholderClaim:
+          type: string
+        state:
+          type: string
+        responseDeadline:
+          type: string
+          format: date-time
+        createdAt:
+          type: string
+          format: date-time
+    DisputeListResponse:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/DisputeResponse"
+    ProblemDetail:
+      type: object
+      properties:
+        type:
+          type: string
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
