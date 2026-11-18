@@ -12,6 +12,7 @@ apply from: rootProject.file('gradle/java-conventions.gradle')
 
 dependencies {
     implementation 'io.disputeiq:diq-common-starter:1.0.0-SNAPSHOT'
+    implementation 'io.disputeiq:diq-event-schemas:1.0.0-SNAPSHOT'
     implementation 'org.springframework.boot:spring-boot-starter-web'
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
     implementation 'org.springframework.boot:spring-boot-starter-validation'

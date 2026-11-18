@@ -2,6 +2,7 @@ package io.disputeiq.dispute;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.disputeiq.dispute.api.CaseEventListResponse;
 import io.disputeiq.dispute.api.CreateDisputeRequest;
 import io.disputeiq.dispute.api.DisputeListResponse;
 import io.disputeiq.dispute.api.DisputeResponse;
@@ -112,6 +113,28 @@ class DisputeControllerIntegrationTest {
                         withTenant(tenantBeta, null, null),
                         ProblemDetail.class);
         assertThat(crossTenantFetch.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+
+        ResponseEntity<CaseEventListResponse> alphaEvents =
+                restTemplate.exchange(
+                        "/api/v1/disputes/" + caseId + "/events",
+                        HttpMethod.GET,
+                        withTenant(tenantAlpha, null, null),
+                        CaseEventListResponse.class);
+        assertThat(alphaEvents.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(alphaEvents.getBody()).isNotNull();
+        assertThat(alphaEvents.getBody().events()).hasSize(2);
+        assertThat(alphaEvents.getBody().events().get(0).topic())
+                .isEqualTo("dispute.case.filed.v1");
+        assertThat(alphaEvents.getBody().events().get(1).topic())
+                .isEqualTo("dispute.case.state-changed.v1");
+
+        ResponseEntity<ProblemDetail> betaEvents =
+                restTemplate.exchange(
+                        "/api/v1/disputes/" + caseId + "/events",
+                        HttpMethod.GET,
+                        withTenant(tenantBeta, null, null),
+                        ProblemDetail.class);
+        assertThat(betaEvents.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
     }
 
     @Test

@@ -16,5 +16,7 @@ public interface DisputeCaseRepository {
 
     Optional<DisputeCase> findByIdempotencyKey(TenantId tenantId, String idempotencyKey);
 
-    DisputeCase updateState(DisputeCase disputeCase);
+    DisputeCase updateState(DisputeCase disputeCase, DisputeState previousState);
+
+    List<CaseEventRecord> findEventsByCaseId(TenantId tenantId, UUID caseId);
 }

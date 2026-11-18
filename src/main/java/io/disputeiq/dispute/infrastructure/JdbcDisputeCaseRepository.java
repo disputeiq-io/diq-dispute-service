@@ -1,11 +1,19 @@
 package io.disputeiq.dispute.infrastructure;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.disputeiq.dispute.domain.CaseEventRecord;
 import io.disputeiq.dispute.domain.DisputeCase;
 import io.disputeiq.dispute.domain.DisputeCaseRepository;
 import io.disputeiq.dispute.domain.DisputeState;
+import io.disputeiq.events.v1.DisputeCaseFiledEvent;
+import io.disputeiq.events.v1.DisputeCaseStateChangedEvent;
+import io.disputeiq.events.v1.TopicNames;
 import io.disputeiq.platform.tenancy.TenantId;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Clock;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -21,10 +29,18 @@ public class JdbcDisputeCaseRepository implements DisputeCaseRepository {
 
     private final JdbcClient jdbcClient;
     private final TenantRlsContext rlsContext;
+    private final ObjectMapper objectMapper;
+    private final Clock clock;
 
-    public JdbcDisputeCaseRepository(JdbcClient jdbcClient, TenantRlsContext rlsContext) {
+    public JdbcDisputeCaseRepository(
+            JdbcClient jdbcClient,
+            TenantRlsContext rlsContext,
+            ObjectMapper objectMapper,
+            Clock clock) {
         this.jdbcClient = jdbcClient;
         this.rlsContext = rlsContext;
+        this.objectMapper = objectMapper;
+        this.clock = clock;
     }
 
     @Override
@@ -62,6 +78,26 @@ public class JdbcDisputeCaseRepository implements DisputeCaseRepository {
                         "createdAt",
                         OffsetDateTime.ofInstant(disputeCase.createdAt(), ZoneOffset.UTC))
                 .update();
+        UUID eventId = UUID.randomUUID();
+        DisputeCaseFiledEvent payload =
+                new DisputeCaseFiledEvent(
+                        eventId.toString(),
+                        disputeCase.tenantId().toString(),
+                        disputeCase.id().toString(),
+                        disputeCase.externalReference(),
+                        disputeCase.merchantName(),
+                        disputeCase.reasonCode(),
+                        disputeCase.amountCents(),
+                        disputeCase.currency(),
+                        disputeCase.state().name(),
+                        disputeCase.createdAt().toString());
+        insertOutboxEvent(
+                eventId,
+                disputeCase.tenantId(),
+                disputeCase.id(),
+                TopicNames.DISPUTE_CASE_FILED_V1,
+                payload,
+                disputeCase.createdAt());
         return disputeCase;
     }
 
@@ -124,7 +160,7 @@ public class JdbcDisputeCaseRepository implements DisputeCaseRepository {
 
     @Override
     @Transactional
-    public DisputeCase updateState(DisputeCase disputeCase) {
+    public DisputeCase updateState(DisputeCase disputeCase, DisputeState previousState) {
         rlsContext.apply(jdbcClient, disputeCase.tenantId());
         jdbcClient
                 .sql(
@@ -137,7 +173,94 @@ public class JdbcDisputeCaseRepository implements DisputeCaseRepository {
                 .param("tenantId", disputeCase.tenantId().value())
                 .param("id", disputeCase.id())
                 .update();
+        Instant now = clock.instant();
+        UUID eventId = UUID.randomUUID();
+        DisputeCaseStateChangedEvent payload =
+                new DisputeCaseStateChangedEvent(
+                        eventId.toString(),
+                        disputeCase.tenantId().toString(),
+                        disputeCase.id().toString(),
+                        previousState.name(),
+                        disputeCase.state().name(),
+                        null,
+                        now.toString());
+        insertOutboxEvent(
+                eventId,
+                disputeCase.tenantId(),
+                disputeCase.id(),
+                TopicNames.DISPUTE_CASE_STATE_CHANGED_V1,
+                payload,
+                now);
         return disputeCase;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<CaseEventRecord> findEventsByCaseId(TenantId tenantId, UUID caseId) {
+        rlsContext.apply(jdbcClient, tenantId);
+        return jdbcClient
+                .sql(
+                        """
+                        SELECT id, tenant_id, aggregate_id, event_type, topic, payload_json,
+                               status, created_at
+                          FROM outbox_event
+                         WHERE tenant_id = :tenantId AND aggregate_id = :aggregateId
+                         ORDER BY created_at ASC
+                        """)
+                .param("tenantId", tenantId.value())
+                .param("aggregateId", caseId.toString())
+                .query(JdbcDisputeCaseRepository::mapEventRow)
+                .list();
+    }
+
+    private void insertOutboxEvent(
+            UUID eventId,
+            TenantId tenantId,
+            UUID caseId,
+            String topic,
+            Object payload,
+            Instant occurredAt) {
+        jdbcClient
+                .sql(
+                        """
+                        INSERT INTO outbox_event (
+                            id, tenant_id, aggregate_type, aggregate_id,
+                            event_type, topic, payload_json, status, created_at
+                        ) VALUES (
+                            :id, :tenantId, :aggregateType, :aggregateId,
+                            :eventType, :topic, :payloadJson, :status, :createdAt
+                        )
+                        """)
+                .param("id", eventId)
+                .param("tenantId", tenantId.value())
+                .param("aggregateType", "DISPUTE_CASE")
+                .param("aggregateId", caseId.toString())
+                .param("eventType", topic)
+                .param("topic", topic)
+                .param("payloadJson", serializePayload(payload))
+                .param("status", "PENDING")
+                .param("createdAt", OffsetDateTime.ofInstant(occurredAt, ZoneOffset.UTC))
+                .update();
+    }
+
+    private String serializePayload(Object payload) {
+        try {
+            return objectMapper.writeValueAsString(payload);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException("Failed to serialize outbox payload", ex);
+        }
+    }
+
+    private static CaseEventRecord mapEventRow(ResultSet rs, int rowNum) throws SQLException {
+        return new CaseEventRecord(
+                rs.getObject("id", UUID.class),
+                new TenantId(rs.getObject("tenant_id", UUID.class)),
+                UUID.fromString(rs.getString("aggregate_id")),
+                rs.getString("event_type"),
+                rs.getString("topic"),
+                rs.getString("payload_json"),
+                rs.getString("status"),
+                rs.getObject("created_at", OffsetDateTime.class).toInstant());
     }
 
     private static DisputeCase mapRow(ResultSet rs, int rowNum) throws SQLException {

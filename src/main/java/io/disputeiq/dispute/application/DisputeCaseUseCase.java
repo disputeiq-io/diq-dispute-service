@@ -1,5 +1,6 @@
 package io.disputeiq.dispute.application;
 
+import io.disputeiq.dispute.domain.CaseEventRecord;
 import io.disputeiq.dispute.domain.DisputeCase;
 import io.disputeiq.dispute.domain.DisputeCaseRepository;
 import io.disputeiq.dispute.domain.DisputeState;
@@ -70,7 +71,12 @@ public class DisputeCaseUseCase {
         Objects.requireNonNull(targetState, "targetState must not be null");
         DisputeCase current = getById(caseId);
         DisputeCase updated = current.transitionTo(targetState);
-        return repository.updateState(updated);
+        return repository.updateState(updated, current.state());
+    }
+
+    public List<CaseEventRecord> listEventsForCase(UUID caseId) {
+        DisputeCase existing = getById(caseId);
+        return repository.findEventsByCaseId(existing.tenantId(), existing.id());
     }
 
     private static boolean matchesCommand(DisputeCase existing, FileDisputeCommand command) {

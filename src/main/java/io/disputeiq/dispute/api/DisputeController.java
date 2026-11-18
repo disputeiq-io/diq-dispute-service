@@ -71,4 +71,13 @@ public class DisputeController {
         return DisputeResponse.fromDomain(
                 disputeCaseUseCase.transitionState(caseId, request.targetState()));
     }
+
+    @GetMapping("/{caseId}/events")
+    public CaseEventListResponse listCaseEvents(@PathVariable UUID caseId) {
+        List<CaseEventListResponse.CaseEventResponse> events =
+                disputeCaseUseCase.listEventsForCase(caseId).stream()
+                        .map(CaseEventListResponse.CaseEventResponse::fromDomain)
+                        .toList();
+        return new CaseEventListResponse(caseId, events);
+    }
 }
