@@ -5,6 +5,6 @@
 - **Backing Store**: PostgreSQL (dispute_db, RLS)
 - **Publishes**: dispute.case.filed.v1, dispute.case.state-changed.v1, dispute.case.decided.v1, dispute.sla.breach-warning.v1
 - **Consumes**: ai.recommendation.generated.v1, document.evidence.extracted.v1
-- **Verification**: `.\mvnw.cmd verify`
+- **Verification**: `.\gradlew.bat check`
 
 Follow `.agents/skills/disputeiq-engineering/SKILL.md`.

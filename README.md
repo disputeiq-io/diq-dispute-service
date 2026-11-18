@@ -8,5 +8,5 @@ Case aggregate, lifecycle state machine, SLA deadlines, and outbox
 ## Verify
 
 ```powershell
-.\mvnw.cmd verify
+.\gradlew.bat check
 ```
