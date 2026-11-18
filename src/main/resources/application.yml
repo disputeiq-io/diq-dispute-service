@@ -12,6 +12,7 @@ spring:
     password: ${SPRING_DATASOURCE_PASSWORD:diq_app_local_dev}
   flyway:
     enabled: true
+    locations: classpath:db/migration,classpath:db/migration-postgresql
 
 server:
   port: 8082

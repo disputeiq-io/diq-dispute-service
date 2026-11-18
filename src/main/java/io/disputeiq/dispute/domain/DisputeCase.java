@@ -10,6 +10,7 @@ import java.util.UUID;
 public record DisputeCase(
         UUID id,
         TenantId tenantId,
+        String idempotencyKey,
         String externalReference,
         String cardNetwork,
         String reasonCode,
@@ -22,10 +23,16 @@ public record DisputeCase(
         Instant createdAt) {
 
     private static final Duration DEFAULT_RESPONSE_SLA = Duration.ofDays(30);
+    private static final int MAX_IDEMPOTENCY_KEY_LENGTH = 64;
 
     public DisputeCase {
         Objects.requireNonNull(id, "id must not be null");
         Objects.requireNonNull(tenantId, "tenantId must not be null");
+        idempotencyKey = requireNonBlank(idempotencyKey, "idempotencyKey");
+        if (idempotencyKey.length() > MAX_IDEMPOTENCY_KEY_LENGTH) {
+            throw new IllegalArgumentException(
+                    "idempotencyKey exceeds max length of " + MAX_IDEMPOTENCY_KEY_LENGTH);
+        }
         externalReference = requireNonBlank(externalReference, "externalReference");
         cardNetwork = requireNonBlank(cardNetwork, "cardNetwork");
         reasonCode = requireNonBlank(reasonCode, "reasonCode");
@@ -45,6 +52,7 @@ public record DisputeCase(
 
     public static DisputeCase fileNew(
             TenantId tenantId,
+            String idempotencyKey,
             String externalReference,
             String cardNetwork,
             String reasonCode,
@@ -54,9 +62,14 @@ public record DisputeCase(
             String cardholderClaim,
             Instant now) {
         Objects.requireNonNull(now, "now must not be null");
+        String effectiveKey =
+                (idempotencyKey == null || idempotencyKey.isBlank())
+                        ? externalReference
+                        : idempotencyKey.strip();
         return new DisputeCase(
                 UUID.randomUUID(),
                 tenantId,
+                effectiveKey,
                 externalReference,
                 cardNetwork,
                 reasonCode,
@@ -67,6 +80,24 @@ public record DisputeCase(
                 DisputeState.FILED,
                 now.plus(DEFAULT_RESPONSE_SLA),
                 now);
+    }
+
+    public DisputeCase transitionTo(DisputeState targetState) {
+        DisputeState next = state.requireTransitionTo(targetState);
+        return new DisputeCase(
+                id,
+                tenantId,
+                idempotencyKey,
+                externalReference,
+                cardNetwork,
+                reasonCode,
+                amountCents,
+                currency,
+                merchantName,
+                cardholderClaim,
+                next,
+                responseDeadline,
+                createdAt);
     }
 
     private static String requireNonBlank(String value, String field) {

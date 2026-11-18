@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: DisputeIQ Dispute Service API
-  version: 0.1.0
-  description: Core dispute case management endpoints scoped by X-Tenant-Id.
+  version: 0.2.0
+  description: Core dispute case management endpoints with state machine and service-level idempotency.
 paths:
   /api/v1/disputes:
     get:
@@ -21,15 +21,78 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/DisputeListResponse"
-        "400":
-          description: Missing or invalid X-Tenant-Id header
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetail"
     post:
-      summary: File a new dispute case for the authenticated tenant
+      summary: File a new dispute case for the authenticated tenant (idempotent)
       parameters:
+        - name: X-Tenant-Id
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema:
+            type: string
+            maxLength: 64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateDisputeRequest"
+      responses:
+        "201":
+          description: Dispute case created or idempotently replayed
+          headers:
+            Idempotent-Replayed:
+              schema:
+                type: string
+                enum: ["true", "false"]
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DisputeResponse"
+        "409":
+          description: Duplicate externalReference for tenant
+        "422":
+          description: Idempotency-Key reused with mismatched payload
+  /api/v1/disputes/{caseId}:
+    get:
+      summary: Fetch one dispute case scoped to the authenticated tenant
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: X-Tenant-Id
+          in: header
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Dispute case
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DisputeResponse"
+        "404":
+          description: Dispute case not found for tenant
+  /api/v1/disputes/{caseId}/state:
+    patch:
+      summary: Transition a dispute case to a valid next lifecycle state
+      parameters:
+        - name: caseId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
         - name: X-Tenant-Id
           in: header
           required: true
@@ -41,26 +104,16 @@ paths:
         content:
           application/json:
             schema:
-              $ref: "#/components/schemas/CreateDisputeRequest"
+              $ref: "#/components/schemas/TransitionStateRequest"
       responses:
-        "201":
-          description: Dispute case created
+        "200":
+          description: Updated dispute case
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/DisputeResponse"
-        "400":
-          description: Validation or header error
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetail"
         "409":
-          description: Duplicate externalReference for tenant
-          content:
-            application/problem+json:
-              schema:
-                $ref: "#/components/schemas/ProblemDetail"
+          description: Invalid state transition
 components:
   schemas:
     CreateDisputeRequest:
@@ -76,25 +129,35 @@ components:
       properties:
         externalReference:
           type: string
-          maxLength: 64
         cardNetwork:
           type: string
-          maxLength: 32
         reasonCode:
           type: string
-          maxLength: 32
         amountCents:
           type: integer
           format: int64
-          minimum: 1
         currency:
           type: string
-          pattern: "^[A-Z]{3}$"
         merchantName:
           type: string
-          maxLength: 128
         cardholderClaim:
           type: string
+    TransitionStateRequest:
+      type: object
+      required: [targetState]
+      properties:
+        targetState:
+          type: string
+          enum:
+            - FILED
+            - EVIDENCE_COLLECTION
+            - AI_TRIAGE
+            - AWAITING_REVIEW
+            - RESPONDED
+            - ACCEPTED_LIABILITY
+            - WON
+            - LOST
+            - EXPIRED
     DisputeResponse:
       type: object
       properties:
@@ -134,14 +197,3 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/DisputeResponse"
-    ProblemDetail:
-      type: object
-      properties:
-        type:
-          type: string
-        title:
-          type: string
-        status:
-          type: integer
-        detail:
-          type: string

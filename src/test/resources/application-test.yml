@@ -6,3 +6,4 @@ spring:
     password: ""
   flyway:
     enabled: true
+    locations: classpath:db/migration

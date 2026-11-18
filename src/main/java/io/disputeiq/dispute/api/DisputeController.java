@@ -2,17 +2,22 @@ package io.disputeiq.dispute.api;
 
 import io.disputeiq.dispute.application.DisputeCaseUseCase;
 import io.disputeiq.dispute.application.FileDisputeCommand;
+import io.disputeiq.platform.web.CorrelationHeaders;
 import jakarta.validation.Valid;
 import java.util.List;
+import java.util.UUID;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
-/** REST endpoints for tenant-scoped dispute cases. */
+/** REST endpoints for tenant-scoped dispute cases and lifecycle state transitions. */
 @RestController
 @RequestMapping("/api/v1/disputes")
 public class DisputeController {
@@ -24,8 +29,10 @@ public class DisputeController {
     }
 
     @PostMapping
-    @ResponseStatus(HttpStatus.CREATED)
-    public DisputeResponse fileDispute(@Valid @RequestBody CreateDisputeRequest request) {
+    public ResponseEntity<DisputeResponse> fileDispute(
+            @Valid @RequestBody CreateDisputeRequest request,
+            @RequestHeader(value = CorrelationHeaders.IDEMPOTENCY_KEY, required = false)
+                    String idempotencyKey) {
         FileDisputeCommand command =
                 new FileDisputeCommand(
                         request.externalReference(),
@@ -35,7 +42,13 @@ public class DisputeController {
                         request.currency(),
                         request.merchantName(),
                         request.cardholderClaim());
-        return DisputeResponse.fromDomain(disputeCaseUseCase.file(command));
+        DisputeCaseUseCase.FileDisputeOutcome outcome =
+                disputeCaseUseCase.file(command, idempotencyKey);
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .header(
+                        CorrelationHeaders.IDEMPOTENT_REPLAYED,
+                        Boolean.toString(outcome.replayed()))
+                .body(DisputeResponse.fromDomain(outcome.disputeCase()));
     }
 
     @GetMapping
@@ -45,5 +58,17 @@ public class DisputeController {
                         .map(DisputeResponse::fromDomain)
                         .toList();
         return new DisputeListResponse(items);
+    }
+
+    @GetMapping("/{caseId}")
+    public DisputeResponse getDispute(@PathVariable UUID caseId) {
+        return DisputeResponse.fromDomain(disputeCaseUseCase.getById(caseId));
+    }
+
+    @PatchMapping("/{caseId}/state")
+    public DisputeResponse transitionState(
+            @PathVariable UUID caseId, @Valid @RequestBody TransitionStateRequest request) {
+        return DisputeResponse.fromDomain(
+                disputeCaseUseCase.transitionState(caseId, request.targetState()));
     }
 }
