@@ -7,7 +7,7 @@ spring:
   lifecycle:
     timeout-per-shutdown-phase: 20s
   datasource:
-    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/dispute_db}
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5433/dispute_db}
     username: ${SPRING_DATASOURCE_USERNAME:diq_app}
     password: ${SPRING_DATASOURCE_PASSWORD:diq_app_local_dev}
   flyway:
