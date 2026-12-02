@@ -12,6 +12,13 @@ public interface DisputeCaseRepository {
 
     List<DisputeCase> findByTenantId(TenantId tenantId);
 
+    DisputePage findPage(
+            TenantId tenantId,
+            DisputeState stateFilter,
+            String searchQuery,
+            DisputeCursor cursor,
+            int limit);
+
     Optional<DisputeCase> findById(TenantId tenantId, UUID id);
 
     Optional<DisputeCase> findByIdempotencyKey(TenantId tenantId, String idempotencyKey);

@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.disputeiq.dispute.domain.CaseEventRecord;
 import io.disputeiq.dispute.domain.DisputeCase;
 import io.disputeiq.dispute.domain.DisputeCaseRepository;
+import io.disputeiq.dispute.domain.DisputeCursor;
+import io.disputeiq.dispute.domain.DisputePage;
 import io.disputeiq.dispute.domain.DisputeState;
 import io.disputeiq.events.v1.DisputeCaseFiledEvent;
 import io.disputeiq.events.v1.DisputeCaseStateChangedEvent;
@@ -16,7 +18,10 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -118,6 +123,94 @@ public class JdbcDisputeCaseRepository implements DisputeCaseRepository {
                 .param("tenantId", tenantId.value())
                 .query(JdbcDisputeCaseRepository::mapRow)
                 .list();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public DisputePage findPage(
+            TenantId tenantId,
+            DisputeState stateFilter,
+            String searchQuery,
+            DisputeCursor cursor,
+            int limit) {
+        rlsContext.apply(jdbcClient, tenantId);
+
+        Map<String, Object> baseParams = new HashMap<>();
+        String baseWhere = buildWhereClause(tenantId, stateFilter, searchQuery, baseParams);
+
+        StringBuilder selectSql =
+                new StringBuilder(
+                                """
+                                SELECT id, tenant_id, idempotency_key, external_reference, card_network,
+                                       reason_code, amount_cents, currency, merchant_name,
+                                       cardholder_claim, state, response_deadline, created_at
+                                  FROM dispute_case
+                                """)
+                        .append(baseWhere);
+
+        Map<String, Object> pageParams = new HashMap<>(baseParams);
+        if (cursor != null) {
+            selectSql.append(
+                    " AND (created_at < :cursorCreatedAt"
+                            + " OR (created_at = :cursorCreatedAt AND id < :cursorId))");
+            pageParams.put(
+                    "cursorCreatedAt",
+                    OffsetDateTime.ofInstant(cursor.createdAt(), ZoneOffset.UTC));
+            pageParams.put("cursorId", cursor.id());
+        }
+        selectSql.append(" ORDER BY created_at DESC, id DESC LIMIT :fetchLimit");
+        pageParams.put("fetchLimit", limit + 1);
+
+        List<DisputeCase> rows =
+                jdbcClient
+                        .sql(selectSql.toString())
+                        .params(pageParams)
+                        .query(JdbcDisputeCaseRepository::mapRow)
+                        .list();
+
+        boolean hasMore = rows.size() > limit;
+        List<DisputeCase> items = hasMore ? rows.subList(0, limit) : rows;
+        String nextCursor = buildNextCursor(items, hasMore);
+
+        String countSql = "SELECT COUNT(*) FROM dispute_case" + baseWhere;
+        long totalCount = jdbcClient.sql(countSql).params(baseParams).query(Long.class).single();
+
+        return new DisputePage(items, nextCursor, hasMore, totalCount);
+    }
+
+    private static String buildWhereClause(
+            TenantId tenantId,
+            DisputeState stateFilter,
+            String searchQuery,
+            Map<String, Object> params) {
+        StringBuilder where = new StringBuilder(" WHERE tenant_id = :tenantId");
+        params.put("tenantId", tenantId.value());
+
+        if (stateFilter != null) {
+            where.append(" AND state = :state");
+            params.put("state", stateFilter.name());
+        }
+        if (searchQuery != null && !searchQuery.isBlank()) {
+            where.append(
+                    " AND (LOWER(external_reference) LIKE :searchPattern ESCAPE '\\'"
+                            + " OR LOWER(merchant_name) LIKE :searchPattern ESCAPE '\\'"
+                            + " OR LOWER(reason_code) LIKE :searchPattern ESCAPE '\\')");
+            params.put("searchPattern", toLikePattern(searchQuery.strip()));
+        }
+        return where.toString();
+    }
+
+    private static String toLikePattern(String raw) {
+        String escaped = raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+        return "%" + escaped.toLowerCase(Locale.ROOT) + "%";
+    }
+
+    private static String buildNextCursor(List<DisputeCase> items, boolean hasMore) {
+        if (!hasMore || items.isEmpty()) {
+            return null;
+        }
+        DisputeCase last = items.getLast();
+        return new DisputeCursor(last.createdAt(), last.id()).encode();
     }
 
     @Override

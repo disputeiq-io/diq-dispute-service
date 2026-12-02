@@ -3,17 +3,23 @@ package io.disputeiq.dispute.application;
 import io.disputeiq.dispute.domain.CaseEventRecord;
 import io.disputeiq.dispute.domain.DisputeCase;
 import io.disputeiq.dispute.domain.DisputeCaseRepository;
+import io.disputeiq.dispute.domain.DisputeCursor;
+import io.disputeiq.dispute.domain.DisputePage;
 import io.disputeiq.dispute.domain.DisputeState;
 import io.disputeiq.platform.tenancy.TenantContext;
 import io.disputeiq.platform.tenancy.TenantId;
 import java.time.Clock;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
 /** Application service for filing, inspecting, and transitioning tenant-scoped disputes. */
 public class DisputeCaseUseCase {
+
+    private static final int DEFAULT_PAGE_LIMIT = 25;
+    private static final int MAX_PAGE_LIMIT = 100;
 
     private final DisputeCaseRepository repository;
     private final Clock clock;
@@ -57,6 +63,32 @@ public class DisputeCaseUseCase {
 
     public List<DisputeCase> listForCurrentTenant() {
         return repository.findByTenantId(TenantContext.require());
+    }
+
+    public DisputePage listPageForCurrentTenant(
+            String cursor, Integer limit, String state, String query) {
+        TenantId tenantId = TenantContext.require();
+        int effectiveLimit = limit == null ? DEFAULT_PAGE_LIMIT : limit;
+        if (effectiveLimit < 1 || effectiveLimit > MAX_PAGE_LIMIT) {
+            throw new IllegalArgumentException("limit must be between 1 and " + MAX_PAGE_LIMIT);
+        }
+        DisputeState stateFilter = parseStateFilter(state);
+        DisputeCursor decodedCursor =
+                (cursor == null || cursor.isBlank()) ? null : DisputeCursor.decode(cursor);
+        String normalizedQuery = (query == null || query.isBlank()) ? null : query.strip();
+        return repository.findPage(
+                tenantId, stateFilter, normalizedQuery, decodedCursor, effectiveLimit);
+    }
+
+    private static DisputeState parseStateFilter(String state) {
+        if (state == null || state.isBlank()) {
+            return null;
+        }
+        String normalized = state.strip().toUpperCase(Locale.ROOT);
+        if ("ALL".equals(normalized)) {
+            return null;
+        }
+        return DisputeState.valueOf(normalized);
     }
 
     public DisputeCase getById(UUID caseId) {

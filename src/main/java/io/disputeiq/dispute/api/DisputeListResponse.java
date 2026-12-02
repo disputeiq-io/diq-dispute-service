@@ -2,5 +2,6 @@ package io.disputeiq.dispute.api;
 
 import java.util.List;
 
-/** Paginated/wrapped response list of dispute cases. */
-public record DisputeListResponse(List<DisputeResponse> items) {}
+/** Paginated response wrapper for tenant-scoped dispute cases. */
+public record DisputeListResponse(
+        List<DisputeResponse> items, String nextCursor, boolean hasMore, long totalCount) {}

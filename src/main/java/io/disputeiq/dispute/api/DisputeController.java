@@ -2,6 +2,7 @@ package io.disputeiq.dispute.api;
 
 import io.disputeiq.dispute.application.DisputeCaseUseCase;
 import io.disputeiq.dispute.application.FileDisputeCommand;
+import io.disputeiq.dispute.domain.DisputePage;
 import io.disputeiq.platform.web.CorrelationHeaders;
 import jakarta.validation.Valid;
 import java.util.List;
@@ -15,6 +16,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /** REST endpoints for tenant-scoped dispute cases and lifecycle state transitions. */
@@ -52,12 +54,15 @@ public class DisputeController {
     }
 
     @GetMapping
-    public DisputeListResponse listDisputes() {
+    public DisputeListResponse listDisputes(
+            @RequestParam(required = false) String cursor,
+            @RequestParam(required = false) Integer limit,
+            @RequestParam(required = false) String state,
+            @RequestParam(required = false) String q) {
+        DisputePage page = disputeCaseUseCase.listPageForCurrentTenant(cursor, limit, state, q);
         List<DisputeResponse> items =
-                disputeCaseUseCase.listForCurrentTenant().stream()
-                        .map(DisputeResponse::fromDomain)
-                        .toList();
-        return new DisputeListResponse(items);
+                page.items().stream().map(DisputeResponse::fromDomain).toList();
+        return new DisputeListResponse(items, page.nextCursor(), page.hasMore(), page.totalCount());
     }
 
     @GetMapping("/{caseId}")
