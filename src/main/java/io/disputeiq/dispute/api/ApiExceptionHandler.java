@@ -2,6 +2,7 @@ package io.disputeiq.dispute.api;
 
 import io.disputeiq.dispute.application.DisputeNotFoundException;
 import io.disputeiq.dispute.application.IdempotencyConflictException;
+import io.disputeiq.dispute.application.TestDataCleanupForbiddenException;
 import io.disputeiq.dispute.domain.InvalidDisputeTransitionException;
 import io.disputeiq.platform.tenancy.MissingTenantException;
 import java.net.URI;
@@ -78,6 +79,15 @@ public class ApiExceptionHandler {
                 ProblemDetail.forStatusAndDetail(HttpStatus.UNPROCESSABLE_ENTITY, ex.getMessage());
         problem.setType(URI.create("https://disputeiq.io/errors/idempotency-mismatch"));
         problem.setTitle("Idempotency Key Payload Mismatch");
+        return problem;
+    }
+
+    @ExceptionHandler(TestDataCleanupForbiddenException.class)
+    public ProblemDetail handleTestDataCleanupForbidden(TestDataCleanupForbiddenException ex) {
+        ProblemDetail problem =
+                ProblemDetail.forStatusAndDetail(HttpStatus.FORBIDDEN, ex.getMessage());
+        problem.setType(URI.create("https://disputeiq.io/errors/test-data-cleanup-forbidden"));
+        problem.setTitle("Test Data Cleanup Forbidden");
         return problem;
     }
 }

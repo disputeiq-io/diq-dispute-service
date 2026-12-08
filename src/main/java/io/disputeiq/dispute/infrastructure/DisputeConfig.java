@@ -11,7 +11,10 @@ import org.springframework.context.annotation.Configuration;
 public class DisputeConfig {
 
     @Bean
-    public DisputeCaseUseCase disputeCaseUseCase(DisputeCaseRepository repository, Clock clock) {
-        return new DisputeCaseUseCase(repository, clock);
+    public DisputeCaseUseCase disputeCaseUseCase(
+            DisputeCaseRepository repository,
+            Clock clock,
+            TemplateConfig.ServiceProperties serviceProperties) {
+        return new DisputeCaseUseCase(repository, clock, serviceProperties.environment());
     }
 }

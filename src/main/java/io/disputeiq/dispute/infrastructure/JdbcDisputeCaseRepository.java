@@ -8,6 +8,7 @@ import io.disputeiq.dispute.domain.DisputeCaseRepository;
 import io.disputeiq.dispute.domain.DisputeCursor;
 import io.disputeiq.dispute.domain.DisputePage;
 import io.disputeiq.dispute.domain.DisputeState;
+import io.disputeiq.dispute.domain.TestDataCleanupResult;
 import io.disputeiq.events.v1.DisputeCaseFiledEvent;
 import io.disputeiq.events.v1.DisputeCaseStateChangedEvent;
 import io.disputeiq.events.v1.TopicNames;
@@ -304,6 +305,23 @@ public class JdbcDisputeCaseRepository implements DisputeCaseRepository {
                 .param("aggregateId", caseId.toString())
                 .query(JdbcDisputeCaseRepository::mapEventRow)
                 .list();
+    }
+
+    @Override
+    @Transactional
+    public TestDataCleanupResult deleteAllForTenant(TenantId tenantId) {
+        rlsContext.apply(jdbcClient, tenantId);
+        int deletedEvents =
+                jdbcClient
+                        .sql("DELETE FROM outbox_event WHERE tenant_id = :tenantId")
+                        .param("tenantId", tenantId.value())
+                        .update();
+        int deletedCases =
+                jdbcClient
+                        .sql("DELETE FROM dispute_case WHERE tenant_id = :tenantId")
+                        .param("tenantId", tenantId.value())
+                        .update();
+        return new TestDataCleanupResult(deletedCases, deletedEvents);
     }
 
     private void insertOutboxEvent(
