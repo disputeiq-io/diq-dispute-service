@@ -26,4 +26,6 @@ public interface DisputeCaseRepository {
     DisputeCase updateState(DisputeCase disputeCase, DisputeState previousState);
 
     List<CaseEventRecord> findEventsByCaseId(TenantId tenantId, UUID caseId);
+
+    TestDataCleanupResult deleteAllForTenant(TenantId tenantId);
 }

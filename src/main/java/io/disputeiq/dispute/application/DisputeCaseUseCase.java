@@ -1,18 +1,24 @@
 package io.disputeiq.dispute.application;
 
 import io.disputeiq.dispute.domain.CaseEventRecord;
+import io.disputeiq.dispute.domain.DisputeAnalytics;
 import io.disputeiq.dispute.domain.DisputeCase;
 import io.disputeiq.dispute.domain.DisputeCaseRepository;
 import io.disputeiq.dispute.domain.DisputeCursor;
 import io.disputeiq.dispute.domain.DisputePage;
 import io.disputeiq.dispute.domain.DisputeState;
+import io.disputeiq.dispute.domain.InvalidDisputeTransitionException;
+import io.disputeiq.dispute.domain.TestDataCleanupResult;
 import io.disputeiq.platform.tenancy.TenantContext;
 import io.disputeiq.platform.tenancy.TenantId;
 import java.time.Clock;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 
 /** Application service for filing, inspecting, and transitioning tenant-scoped disputes. */
@@ -20,13 +26,21 @@ public class DisputeCaseUseCase {
 
     private static final int DEFAULT_PAGE_LIMIT = 25;
     private static final int MAX_PAGE_LIMIT = 100;
+    private static final UUID QA_E2E_TENANT_ID =
+            UUID.fromString("33333333-3333-3333-3333-333333333333");
 
     private final DisputeCaseRepository repository;
     private final Clock clock;
+    private final String environment;
 
     public DisputeCaseUseCase(DisputeCaseRepository repository, Clock clock) {
+        this(repository, clock, "unknown");
+    }
+
+    public DisputeCaseUseCase(DisputeCaseRepository repository, Clock clock, String environment) {
         this.repository = Objects.requireNonNull(repository, "repository must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
+        this.environment = Objects.requireNonNull(environment, "environment must not be null");
     }
 
     public FileDisputeOutcome file(FileDisputeCommand command, String idempotencyKey) {
@@ -63,6 +77,11 @@ public class DisputeCaseUseCase {
 
     public List<DisputeCase> listForCurrentTenant() {
         return repository.findByTenantId(TenantContext.require());
+    }
+
+    public DisputeAnalytics getAnalyticsForCurrentTenant() {
+        List<DisputeCase> cases = repository.findByTenantId(TenantContext.require());
+        return DisputeAnalytics.fromCases(cases, clock.instant());
     }
 
     public DisputePage listPageForCurrentTenant(
@@ -106,9 +125,38 @@ public class DisputeCaseUseCase {
         return repository.updateState(updated, current.state());
     }
 
+    public BulkTransitionOutcome bulkTransition(List<UUID> caseIds, DisputeState targetState) {
+        Objects.requireNonNull(caseIds, "caseIds must not be null");
+        Objects.requireNonNull(targetState, "targetState must not be null");
+        TenantContext.require();
+
+        Set<UUID> uniqueIds = new LinkedHashSet<>(caseIds);
+        List<UUID> succeeded = new ArrayList<>();
+        List<BulkTransitionFailure> failed = new ArrayList<>();
+
+        for (UUID caseId : uniqueIds) {
+            try {
+                DisputeCase updated = transitionState(caseId, targetState);
+                succeeded.add(updated.id());
+            } catch (DisputeNotFoundException | InvalidDisputeTransitionException ex) {
+                failed.add(new BulkTransitionFailure(caseId, ex.getMessage()));
+            }
+        }
+        return new BulkTransitionOutcome(List.copyOf(succeeded), List.copyOf(failed));
+    }
+
     public List<CaseEventRecord> listEventsForCase(UUID caseId) {
         DisputeCase existing = getById(caseId);
         return repository.findEventsByCaseId(existing.tenantId(), existing.id());
+    }
+
+    public TestDataCleanupResult deleteQaTenantTestData() {
+        TenantId tenantId = TenantContext.require();
+        if (!"local".equalsIgnoreCase(environment) || !QA_E2E_TENANT_ID.equals(tenantId.value())) {
+            throw new TestDataCleanupForbiddenException(
+                    "QA test-data cleanup is restricted to the local QA E2E tenant");
+        }
+        return repository.deleteAllForTenant(tenantId);
     }
 
     private static boolean matchesCommand(DisputeCase existing, FileDisputeCommand command) {
@@ -123,4 +171,10 @@ public class DisputeCaseUseCase {
 
     /** Result of filing a dispute, indicating whether an existing record was replayed. */
     public record FileDisputeOutcome(DisputeCase disputeCase, boolean replayed) {}
+
+    /** Result of bulk-transitioning dispute cases with isolated per-case failures. */
+    public record BulkTransitionOutcome(List<UUID> succeeded, List<BulkTransitionFailure> failed) {}
+
+    /** Failure reason for an individual case within a bulk transition request. */
+    public record BulkTransitionFailure(UUID caseId, String reason) {}
 }
