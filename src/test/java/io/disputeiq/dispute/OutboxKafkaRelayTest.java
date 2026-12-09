@@ -9,6 +9,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -36,9 +37,12 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.header.Header;
 import org.junit.jupiter.api.Test;
@@ -202,10 +206,11 @@ class OutboxKafkaRelayTest {
         when(repository.findPendingOutboxEvents(eq(TENANT_TWO), anyInt())).thenReturn(List.of());
         when(repository.findPendingOutboxEvents(eq(TENANT_THREE), anyInt())).thenReturn(List.of());
 
-        // First immediate trigger fails during publish: event MUST stay PENDING (not marked).
+        // First flush fails during publish: event MUST stay PENDING (not marked).
         doThrow(new IllegalStateException("Kafka unavailable")).when(publisher).publish(event);
-        relay.onTenantEventsRecorded(dynamicTenant);
+        int failedCount = relay.flushTenant(dynamicTenant);
 
+        assertThat(failedCount).isZero();
         assertThat(relay.knownTenants()).contains(dynamicTenant);
         verify(repository, never()).markOutboxEventPublished(any(), any(), any());
 
@@ -221,6 +226,159 @@ class OutboxKafkaRelayTest {
         relay.sweepPendingEvents();
 
         verify(repository, times(1)).markOutboxEventPublished(dynamicTenant, event.id(), FIXED_NOW);
+    }
+
+    @Test
+    void flushTenantStopsOnFirstFailureToPreserveFifoOrder() {
+        DisputeCaseRepository repository = mock(DisputeCaseRepository.class);
+        OutboxMessagePublisher publisher = mock(OutboxMessagePublisher.class);
+        OutboxKafkaRelay relay = new OutboxKafkaRelay(repository, publisher, FIXED_CLOCK);
+
+        TenantId tenant = TenantId.random();
+        OutboxEventRecord first = sampleEvent(tenant, "dispute.case.filed.v1");
+        OutboxEventRecord second = sampleEvent(tenant, "dispute.case.state-changed.v1");
+        OutboxEventRecord third = sampleEvent(tenant, "dispute.case.state-changed.v1");
+
+        when(repository.findPendingOutboxEvents(eq(tenant), anyInt()))
+                .thenReturn(List.of(first, second, third));
+        doThrow(new IllegalStateException("Kafka broker down")).when(publisher).publish(second);
+
+        int published = relay.flushTenant(tenant);
+
+        assertThat(published).isEqualTo(1);
+        verify(publisher).publish(first);
+        verify(repository).markOutboxEventPublished(tenant, first.id(), FIXED_NOW);
+        verify(publisher).publish(second);
+        verify(repository, never()).markOutboxEventPublished(tenant, second.id(), FIXED_NOW);
+        verify(publisher, never()).publish(third);
+        verify(repository, never()).markOutboxEventPublished(tenant, third.id(), FIXED_NOW);
+    }
+
+    @Test
+    void flushTenantBreaksEarlyAndRestoresInterruptFlagWhenInterrupted() {
+        DisputeCaseRepository repository = mock(DisputeCaseRepository.class);
+        OutboxMessagePublisher publisher = mock(OutboxMessagePublisher.class);
+        OutboxKafkaRelay relay = new OutboxKafkaRelay(repository, publisher, FIXED_CLOCK);
+
+        TenantId tenant = TenantId.random();
+        OutboxEventRecord first = sampleEvent(tenant, "dispute.case.filed.v1");
+        OutboxEventRecord second = sampleEvent(tenant, "dispute.case.state-changed.v1");
+
+        when(repository.findPendingOutboxEvents(eq(tenant), anyInt()))
+                .thenReturn(List.of(first, second));
+        doThrow(new IllegalStateException("Interrupted", new InterruptedException("stop")))
+                .when(publisher)
+                .publish(first);
+
+        try {
+            int published = relay.flushTenant(tenant);
+            assertThat(published).isZero();
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+            verify(publisher, never()).publish(second);
+            verify(repository, never()).markOutboxEventPublished(any(), any(), any());
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    void onTenantEventsRecordedDispatchesAsyncOffCallerThreadAndRegistersTenantImmediately()
+            throws Exception {
+        DisputeCaseRepository repository = mock(DisputeCaseRepository.class);
+        OutboxMessagePublisher publisher = mock(OutboxMessagePublisher.class);
+        OutboxKafkaRelay relay = new OutboxKafkaRelay(repository, publisher, FIXED_CLOCK);
+
+        TenantId dynamicTenant = TenantId.random();
+        OutboxEventRecord event = sampleEvent(dynamicTenant, "dispute.case.filed.v1");
+        CountDownLatch publishStarted = new CountDownLatch(1);
+        CountDownLatch allowPublish = new CountDownLatch(1);
+        AtomicReference<Thread> publishThread = new AtomicReference<>();
+
+        when(repository.findPendingOutboxEvents(eq(dynamicTenant), anyInt()))
+                .thenReturn(List.of(event));
+        doAnswer(
+                        invocation -> {
+                            publishThread.set(Thread.currentThread());
+                            publishStarted.countDown();
+                            assertThat(allowPublish.await(5, TimeUnit.SECONDS)).isTrue();
+                            return null;
+                        })
+                .when(publisher)
+                .publish(event);
+
+        Thread callerThread = Thread.currentThread();
+        relay.onTenantEventsRecorded(dynamicTenant);
+
+        // Must return immediately without blocking caller while publisher waits on allowPublish.
+        assertThat(relay.knownTenants()).contains(dynamicTenant);
+        assertThat(publishStarted.await(5, TimeUnit.SECONDS)).isTrue();
+        assertThat(publishThread.get()).isNotNull().isNotSameAs(callerThread);
+        assertThat(publishThread.get().isVirtual()).isTrue();
+        verify(repository, never()).markOutboxEventPublished(any(), any(), any());
+
+        allowPublish.countDown();
+        verify(repository, timeout(5000))
+                .markOutboxEventPublished(dynamicTenant, event.id(), FIXED_NOW);
+    }
+
+    @Test
+    void concurrentFlushTenantCallsAreSerializedPerTenant() throws Exception {
+        DisputeCaseRepository repository = mock(DisputeCaseRepository.class);
+        OutboxMessagePublisher publisher = mock(OutboxMessagePublisher.class);
+        OutboxKafkaRelay relay = new OutboxKafkaRelay(repository, publisher, FIXED_CLOCK);
+
+        TenantId tenant = TenantId.random();
+        OutboxEventRecord event = sampleEvent(tenant, "dispute.case.filed.v1");
+        CountDownLatch firstStarted = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        AtomicInteger concurrentExecutions = new AtomicInteger(0);
+        AtomicInteger maxConcurrentExecutions = new AtomicInteger(0);
+        AtomicInteger repoCalls = new AtomicInteger(0);
+
+        when(repository.findPendingOutboxEvents(eq(tenant), anyInt()))
+                .thenAnswer(
+                        invocation -> {
+                            int active = concurrentExecutions.incrementAndGet();
+                            maxConcurrentExecutions.accumulateAndGet(active, Math::max);
+                            if (repoCalls.getAndIncrement() == 0) {
+                                return List.of(event);
+                            }
+                            return List.of();
+                        });
+        doAnswer(
+                        invocation -> {
+                            firstStarted.countDown();
+                            assertThat(releaseFirst.await(5, TimeUnit.SECONDS)).isTrue();
+                            return null;
+                        })
+                .when(publisher)
+                .publish(event);
+        doAnswer(
+                        invocation -> {
+                            concurrentExecutions.decrementAndGet();
+                            return null;
+                        })
+                .when(repository)
+                .markOutboxEventPublished(tenant, event.id(), FIXED_NOW);
+
+        CompletableFuture<Integer> firstFlush =
+                CompletableFuture.supplyAsync(() -> relay.flushTenant(tenant.value()));
+        assertThat(firstStarted.await(5, TimeUnit.SECONDS)).isTrue();
+
+        CompletableFuture<Integer> secondFlush =
+                CompletableFuture.supplyAsync(() -> relay.flushTenant(tenant));
+
+        // Second flush must wait on per-tenant lock before querying repository.
+        Thread.sleep(75);
+        assertThat(repoCalls.get()).isEqualTo(1);
+        assertThat(secondFlush.isDone()).isFalse();
+
+        releaseFirst.countDown();
+
+        assertThat(firstFlush.get(5, TimeUnit.SECONDS)).isEqualTo(1);
+        assertThat(secondFlush.get(5, TimeUnit.SECONDS)).isZero();
+        assertThat(maxConcurrentExecutions.get()).isEqualTo(1);
+        verify(publisher, times(1)).publish(event);
     }
 
     @Test

@@ -10,10 +10,16 @@ import java.time.Clock;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -24,7 +30,7 @@ import org.springframework.stereotype.Component;
  */
 @Component
 @ConditionalOnProperty(name = "diq.kafka.enabled", havingValue = "true")
-public class OutboxKafkaRelay implements OutboxDispatchTrigger {
+public class OutboxKafkaRelay implements OutboxDispatchTrigger, DisposableBean {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxKafkaRelay.class);
     private static final int BATCH_SIZE = 100;
@@ -33,6 +39,8 @@ public class OutboxKafkaRelay implements OutboxDispatchTrigger {
     private final OutboxMessagePublisher publisher;
     private final Clock clock;
     private final Set<TenantId> knownTenants = ConcurrentHashMap.newKeySet();
+    private final ConcurrentHashMap<UUID, ReentrantLock> tenantLocks = new ConcurrentHashMap<>();
+    private final ExecutorService dispatchExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
     public OutboxKafkaRelay(
             DisputeCaseRepository repository, OutboxMessagePublisher publisher, Clock clock) {
@@ -48,53 +56,98 @@ public class OutboxKafkaRelay implements OutboxDispatchTrigger {
     public void onTenantEventsRecorded(TenantId tenantId) {
         Objects.requireNonNull(tenantId, "tenantId must not be null");
         knownTenants.add(tenantId);
-        flushTenant(tenantId);
+        try {
+            dispatchExecutor.execute(() -> flushTenantSafely(tenantId));
+        } catch (RejectedExecutionException ex) {
+            log.debug(
+                    "Skipped async outbox dispatch for tenant {} during executor shutdown",
+                    tenantId,
+                    ex);
+        }
     }
 
     @Scheduled(fixedDelayString = "${diq.kafka.relay-interval-ms:5000}")
     public void sweepPendingEvents() {
         for (TenantId tenantId : knownTenants) {
-            try {
-                flushTenant(tenantId);
-            } catch (RuntimeException ex) {
-                log.warn("Outbox sweep failed for tenant {}", tenantId, ex);
-            }
+            flushTenantSafely(tenantId);
         }
+    }
+
+    public int flushTenant(UUID tenantId) {
+        Objects.requireNonNull(tenantId, "tenantId must not be null");
+        return flushTenant(new TenantId(tenantId));
     }
 
     public int flushTenant(TenantId tenantId) {
         Objects.requireNonNull(tenantId, "tenantId must not be null");
         knownTenants.add(tenantId);
-        AtomicInteger publishedCount = new AtomicInteger();
-        TenantContext.runWith(
-                tenantId,
-                () -> {
-                    List<OutboxEventRecord> pending =
-                            repository.findPendingOutboxEvents(tenantId, BATCH_SIZE);
-                    for (OutboxEventRecord event : pending) {
-                        publishSingleEvent(tenantId, event, publishedCount);
-                    }
-                });
-        return publishedCount.get();
+        ReentrantLock lock =
+                tenantLocks.computeIfAbsent(tenantId.value(), ignored -> new ReentrantLock());
+        lock.lock();
+        try {
+            AtomicInteger publishedCount = new AtomicInteger();
+            TenantContext.runWith(
+                    tenantId,
+                    () -> {
+                        List<OutboxEventRecord> pending =
+                                repository.findPendingOutboxEvents(tenantId, BATCH_SIZE);
+                        for (OutboxEventRecord event : pending) {
+                            if (Thread.currentThread().isInterrupted()
+                                    || !publishSingleEvent(tenantId, event, publishedCount)) {
+                                break;
+                            }
+                        }
+                    });
+            return publishedCount.get();
+        } finally {
+            lock.unlock();
+        }
     }
 
     public Set<TenantId> knownTenants() {
         return Set.copyOf(knownTenants);
     }
 
-    private void publishSingleEvent(
+    @Override
+    public void destroy() {
+        dispatchExecutor.shutdown();
+    }
+
+    private void flushTenantSafely(TenantId tenantId) {
+        try {
+            flushTenant(tenantId);
+        } catch (RuntimeException ex) {
+            log.warn("Outbox flush failed for tenant {}", tenantId, ex);
+        }
+    }
+
+    private boolean publishSingleEvent(
             TenantId tenantId, OutboxEventRecord event, AtomicInteger publishedCount) {
         try {
             publisher.publish(event);
             repository.markOutboxEventPublished(tenantId, event.id(), clock.instant());
             publishedCount.incrementAndGet();
+            return true;
         } catch (RuntimeException ex) {
+            if (hasInterruptedCause(ex)) {
+                Thread.currentThread().interrupt();
+            }
             log.warn(
                     "Failed to publish outbox event {} for tenant {} to topic {}",
                     event.id(),
                     tenantId,
                     event.topic(),
                     ex);
+            return false;
         }
+    }
+
+    private static boolean hasInterruptedCause(Throwable ex) {
+        for (Throwable current = ex; current != null; current = current.getCause()) {
+            if (current instanceof InterruptedException) {
+                return true;
+            }
+        }
+        return false;
     }
 }
