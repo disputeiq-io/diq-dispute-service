@@ -1,6 +1,7 @@
 package io.disputeiq.dispute.domain;
 
 import io.disputeiq.platform.tenancy.TenantId;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -26,6 +27,10 @@ public interface DisputeCaseRepository {
     DisputeCase updateState(DisputeCase disputeCase, DisputeState previousState);
 
     List<CaseEventRecord> findEventsByCaseId(TenantId tenantId, UUID caseId);
+
+    List<OutboxEventRecord> findPendingOutboxEvents(TenantId tenantId, int limit);
+
+    void markOutboxEventPublished(TenantId tenantId, UUID eventId, Instant publishedAt);
 
     TestDataCleanupResult deleteAllForTenant(TenantId tenantId);
 }

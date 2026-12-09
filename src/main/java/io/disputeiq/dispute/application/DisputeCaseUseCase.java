@@ -32,15 +32,27 @@ public class DisputeCaseUseCase {
     private final DisputeCaseRepository repository;
     private final Clock clock;
     private final String environment;
+    private final OutboxDispatchTrigger outboxDispatchTrigger;
 
     public DisputeCaseUseCase(DisputeCaseRepository repository, Clock clock) {
-        this(repository, clock, "unknown");
+        this(repository, clock, "unknown", OutboxDispatchTrigger.noOp());
     }
 
     public DisputeCaseUseCase(DisputeCaseRepository repository, Clock clock, String environment) {
+        this(repository, clock, environment, OutboxDispatchTrigger.noOp());
+    }
+
+    public DisputeCaseUseCase(
+            DisputeCaseRepository repository,
+            Clock clock,
+            String environment,
+            OutboxDispatchTrigger outboxDispatchTrigger) {
         this.repository = Objects.requireNonNull(repository, "repository must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
         this.environment = Objects.requireNonNull(environment, "environment must not be null");
+        this.outboxDispatchTrigger =
+                Objects.requireNonNull(
+                        outboxDispatchTrigger, "outboxDispatchTrigger must not be null");
     }
 
     public FileDisputeOutcome file(FileDisputeCommand command, String idempotencyKey) {
@@ -72,7 +84,9 @@ public class DisputeCaseUseCase {
                         command.merchantName(),
                         command.cardholderClaim(),
                         clock.instant());
-        return new FileDisputeOutcome(repository.save(disputeCase), false);
+        DisputeCase saved = repository.save(disputeCase);
+        outboxDispatchTrigger.onTenantEventsRecorded(tenantId);
+        return new FileDisputeOutcome(saved, false);
     }
 
     public List<DisputeCase> listForCurrentTenant() {
@@ -122,7 +136,9 @@ public class DisputeCaseUseCase {
         Objects.requireNonNull(targetState, "targetState must not be null");
         DisputeCase current = getById(caseId);
         DisputeCase updated = current.transitionTo(targetState);
-        return repository.updateState(updated, current.state());
+        DisputeCase saved = repository.updateState(updated, current.state());
+        outboxDispatchTrigger.onTenantEventsRecorded(saved.tenantId());
+        return saved;
     }
 
     public BulkTransitionOutcome bulkTransition(List<UUID> caseIds, DisputeState targetState) {

@@ -1,9 +1,9 @@
-{{- include "diq.serviceAccount" . }}
+{{ include "diq.serviceAccount" . }}
 ---
-{{- include "diq.deployment" . }}
+{{ include "diq.deployment" . }}
 ---
-{{- include "diq.service" . }}
+{{ include "diq.service" . }}
 ---
-{{- include "diq.pdb" . }}
+{{ include "diq.pdb" . }}
 ---
-{{- include "diq.authorizationPolicy" . }}
+{{ include "diq.authorizationPolicy" . }}

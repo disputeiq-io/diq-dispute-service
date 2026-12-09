@@ -11,10 +11,13 @@ import io.disputeiq.dispute.api.DisputeResponse;
 import io.disputeiq.dispute.api.TestDataCleanupResponse;
 import io.disputeiq.dispute.api.TransitionStateRequest;
 import io.disputeiq.dispute.domain.DisputeAnalytics;
+import io.disputeiq.dispute.domain.DisputeCaseRepository;
 import io.disputeiq.dispute.domain.DisputeState;
+import io.disputeiq.dispute.domain.OutboxEventRecord;
 import io.disputeiq.platform.tenancy.TenantId;
 import io.disputeiq.platform.web.CorrelationHeaders;
 import java.net.URI;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -39,6 +42,7 @@ class DisputeRoadmapIntegrationTest {
 
     @Autowired private TestRestTemplate restTemplate;
     @Autowired private JdbcClient jdbcClient;
+    @Autowired private DisputeCaseRepository disputeCaseRepository;
 
     @Test
     void computesTenantScopedAnalyticsOverHttpWithClockSlaBuckets() {
@@ -239,6 +243,63 @@ class DisputeRoadmapIntegrationTest {
         assertThat(secondCleanup.getBody()).isNotNull();
         assertThat(secondCleanup.getBody().deletedCases()).isZero();
         assertThat(secondCleanup.getBody().deletedEvents()).isZero();
+    }
+
+    @Test
+    void findsPendingOutboxEventsAndMarksPublishedScopedByTenant() {
+        TenantId tenantAlpha = TenantId.random();
+        TenantId tenantBeta = TenantId.random();
+
+        DisputeResponse alphaCase =
+                fileDispute(tenantAlpha, "NET-OUTBOX-A1", 15000L, "Alpha Outbox Merchant");
+        transition(tenantAlpha, alphaCase.id(), DisputeState.EVIDENCE_COLLECTION);
+        DisputeResponse betaCase =
+                fileDispute(tenantBeta, "NET-OUTBOX-B1", 25000L, "Beta Outbox Merchant");
+
+        List<OutboxEventRecord> alphaFirstOnly =
+                disputeCaseRepository.findPendingOutboxEvents(tenantAlpha, 1);
+        assertThat(alphaFirstOnly).hasSize(1);
+
+        List<OutboxEventRecord> alphaPending =
+                disputeCaseRepository.findPendingOutboxEvents(tenantAlpha, 10);
+        assertThat(alphaPending).hasSize(2);
+        assertThat(alphaPending)
+                .allSatisfy(
+                        record -> {
+                            assertThat(record.tenantId()).isEqualTo(tenantAlpha);
+                            assertThat(record.aggregateType()).isEqualTo("DISPUTE_CASE");
+                            assertThat(record.aggregateId()).isEqualTo(alphaCase.id().toString());
+                            assertThat(record.status()).isEqualTo("PENDING");
+                            assertThat(record.publishedAt()).isNull();
+                            assertThat(record.payloadJson()).isNotBlank();
+                        });
+        assertThat(alphaPending.get(0).topic()).isEqualTo("dispute.case.filed.v1");
+        assertThat(alphaPending.get(1).topic()).isEqualTo("dispute.case.state-changed.v1");
+
+        // Attempting to mark Alpha's event under Beta's tenant scope must not publish Alpha's row.
+        Instant publishedAt = Instant.parse("2026-12-09T12:00:00Z");
+        disputeCaseRepository.markOutboxEventPublished(
+                tenantBeta, alphaPending.get(0).id(), publishedAt);
+        assertThat(disputeCaseRepository.findPendingOutboxEvents(tenantAlpha, 10)).hasSize(2);
+
+        // Marking under Alpha's tenant transitions only that event to PUBLISHED.
+        disputeCaseRepository.markOutboxEventPublished(
+                tenantAlpha, alphaPending.get(0).id(), publishedAt);
+
+        List<OutboxEventRecord> alphaRemaining =
+                disputeCaseRepository.findPendingOutboxEvents(tenantAlpha, 10);
+        assertThat(alphaRemaining)
+                .extracting(OutboxEventRecord::id)
+                .containsExactly(alphaPending.get(1).id());
+
+        List<OutboxEventRecord> betaPending =
+                disputeCaseRepository.findPendingOutboxEvents(tenantBeta, 10);
+        assertThat(betaPending)
+                .singleElement()
+                .satisfies(
+                        record ->
+                                assertThat(record.aggregateId())
+                                        .isEqualTo(betaCase.id().toString()));
     }
 
     private DisputeResponse getDispute(TenantId tenant, UUID caseId) {

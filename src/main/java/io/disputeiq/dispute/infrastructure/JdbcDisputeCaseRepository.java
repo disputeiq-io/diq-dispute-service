@@ -8,6 +8,7 @@ import io.disputeiq.dispute.domain.DisputeCaseRepository;
 import io.disputeiq.dispute.domain.DisputeCursor;
 import io.disputeiq.dispute.domain.DisputePage;
 import io.disputeiq.dispute.domain.DisputeState;
+import io.disputeiq.dispute.domain.OutboxEventRecord;
 import io.disputeiq.dispute.domain.TestDataCleanupResult;
 import io.disputeiq.events.v1.DisputeCaseFiledEvent;
 import io.disputeiq.events.v1.DisputeCaseStateChangedEvent;
@@ -23,6 +24,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -308,6 +310,51 @@ public class JdbcDisputeCaseRepository implements DisputeCaseRepository {
     }
 
     @Override
+    @Transactional(readOnly = true)
+    public List<OutboxEventRecord> findPendingOutboxEvents(TenantId tenantId, int limit) {
+        Objects.requireNonNull(tenantId, "tenantId must not be null");
+        if (limit <= 0) {
+            throw new IllegalArgumentException("limit must be positive");
+        }
+        rlsContext.apply(jdbcClient, tenantId);
+        return jdbcClient
+                .sql(
+                        """
+                        SELECT id, tenant_id, aggregate_type, aggregate_id, event_type, topic,
+                               payload_json, status, created_at, published_at
+                          FROM outbox_event
+                         WHERE tenant_id = :tenantId AND status = 'PENDING'
+                         ORDER BY created_at ASC, id ASC
+                         LIMIT :limit
+                        """)
+                .param("tenantId", tenantId.value())
+                .param("limit", limit)
+                .query(JdbcDisputeCaseRepository::mapOutboxRow)
+                .list();
+    }
+
+    @Override
+    @Transactional
+    public void markOutboxEventPublished(TenantId tenantId, UUID eventId, Instant publishedAt) {
+        Objects.requireNonNull(tenantId, "tenantId must not be null");
+        Objects.requireNonNull(eventId, "eventId must not be null");
+        Objects.requireNonNull(publishedAt, "publishedAt must not be null");
+        rlsContext.apply(jdbcClient, tenantId);
+        jdbcClient
+                .sql(
+                        """
+                        UPDATE outbox_event
+                           SET status = 'PUBLISHED',
+                               published_at = :publishedAt
+                         WHERE tenant_id = :tenantId AND id = :eventId AND status = 'PENDING'
+                        """)
+                .param("publishedAt", OffsetDateTime.ofInstant(publishedAt, ZoneOffset.UTC))
+                .param("tenantId", tenantId.value())
+                .param("eventId", eventId)
+                .update();
+    }
+
+    @Override
     @Transactional
     public TestDataCleanupResult deleteAllForTenant(TenantId tenantId) {
         rlsContext.apply(jdbcClient, tenantId);
@@ -372,6 +419,21 @@ public class JdbcDisputeCaseRepository implements DisputeCaseRepository {
                 rs.getString("payload_json"),
                 rs.getString("status"),
                 rs.getObject("created_at", OffsetDateTime.class).toInstant());
+    }
+
+    private static OutboxEventRecord mapOutboxRow(ResultSet rs, int rowNum) throws SQLException {
+        OffsetDateTime publishedAt = rs.getObject("published_at", OffsetDateTime.class);
+        return new OutboxEventRecord(
+                rs.getObject("id", UUID.class),
+                new TenantId(rs.getObject("tenant_id", UUID.class)),
+                rs.getString("aggregate_type"),
+                rs.getString("aggregate_id"),
+                rs.getString("event_type"),
+                rs.getString("topic"),
+                rs.getString("payload_json"),
+                rs.getString("status"),
+                rs.getObject("created_at", OffsetDateTime.class).toInstant(),
+                publishedAt != null ? publishedAt.toInstant() : null);
     }
 
     private static DisputeCase mapRow(ResultSet rs, int rowNum) throws SQLException {
