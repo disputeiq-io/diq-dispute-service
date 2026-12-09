@@ -16,6 +16,12 @@ Core dispute aggregate microservice enforcing lifecycle state transitions, SLA d
   - `DELETE /api/v1/disputes/test-data`: Guarded QA E2E cleanup returning `{ deletedCases, deletedEvents }`. Allowed **only** when `diq.service.environment=local` and `X-Tenant-Id` equals `33333333-3333-3333-3333-333333333333`; otherwise fails closed with `403 ProblemDetail` (`https://disputeiq.io/errors/test-data-cleanup-forbidden`).
   - `GET /api/v1/system/info`: Service & Java 21 virtual-thread telemetry.
 
+## Transactional Outbox Kafka Relay
+
+- **Gated Execution (`diq.kafka.enabled`)**: Disabled by default (`false`, and explicitly `false` in the `test` profile so H2/MVC tests never connect to Kafka). When `DIQ_KAFKA_ENABLED=true`, `OutboxKafkaRelay` and `KafkaOutboxMessagePublisher` publish persisted `PENDING` rows from `outbox_event` to `SPRING_KAFKA_BOOTSTRAP_SERVERS` with CloudEvents headers (`ce_specversion`, `ce_id`, `ce_type`, `ce_source=diq-dispute-service`, `ce_tenantid`, `ce_time`, `ce_datacontenttype`).
+- **RLS-Safe Tenant Dispatch**: `DisputeCaseUseCase` triggers immediate dispatch after non-replayed `file` and `transitionState` persistence, while `@Scheduled` sweeps (`DIQ_KAFKA_RELAY_INTERVAL_MS`, default `5000` ms) flush known tenants (`11111111-...`, `22222222-...`, `33333333-...`, plus dynamically active tenants) strictly inside `TenantContext.runWith` and `TenantRlsContext`. Failed broker sends remain `PENDING` for safe retry.
+- **PostgreSQL Migrations**: Includes `V007__sanitize_demo_external_references.sql` to normalize legacy seeded demo references inside per-tenant RLS context.
+
 ## Build & Verify
 
 ```powershell

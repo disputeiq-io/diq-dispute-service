@@ -13,6 +13,14 @@ resources:
   limits:
     cpu: 500m
     memory: 512Mi
+securityContext:
+  readOnlyRootFilesystem: true
+probes:
+  startupPath: /actuator/health/liveness
+  livenessPath: /actuator/health/liveness
+  readinessPath: /actuator/health/readiness
+pdb:
+  minAvailable: 1
 mesh:
   allowedPrincipals:
     - cluster.local/ns/diq-apps/sa/diq-gateway
